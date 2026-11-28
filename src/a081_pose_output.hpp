@@ -163,6 +163,26 @@ inline DecodeStatus decode_latest_pose_snapshot(const void *snapshot, std::size_
     return decode_pose_record(slot, pose_slot_bytes, index, out);
 }
 
+// Physical slot order and strict comparison retain the first record on a tie.
+template<typename ReadEpoch>
+inline std::uint32_t nearest_pose_slot(std::uint64_t query, ReadEpoch read_epoch,
+                                       std::uint64_t &selected_epoch) noexcept
+{
+    std::uint32_t selected = slot_count;
+    std::uint64_t best = UINT64_MAX;
+    for (std::uint32_t slot = 0; slot < slot_count; ++slot) {
+        const auto epoch = read_epoch(slot);
+        if (!epoch) continue;
+        const auto distance = epoch > query ? epoch - query : query - epoch;
+        if (selected == slot_count || distance < best) {
+            selected = slot;
+            selected_epoch = epoch;
+            best = distance;
+        }
+    }
+    return selected;
+}
+
 // OEM historical-query semantics for nonzero camera epochs: select the
 // nearest original timestamp+32 across the entire80-slot native Ring1.
 // No interpolation, extrapolation, quality/state gate or time-distance cap.
@@ -177,15 +197,11 @@ inline DecodeStatus decode_historical_pose_snapshot(const void *snapshot,std::si
     const auto status=detail::latest_slot(snapshot,bytes,pose_slot_bytes,published,unused);
     if(status!=DecodeStatus::ok) return status;
     const auto *base=static_cast<const std::uint8_t *>(snapshot)+header_bytes;
-    std::uint32_t selected=published;std::uint64_t best=UINT64_MAX;bool found=false;
-    for(std::size_t n=0;n<slot_count;++n) {
-        const auto index=static_cast<std::uint32_t>(n); // Physical order; strict< keeps the first tie.
-        const auto timestamp=detail::u64(base+index*pose_slot_bytes+32);
-        if(!timestamp) continue; // Allocation contents are not a publication.
-        const auto distance=timestamp>query_qtimer_ns ? timestamp-query_qtimer_ns : query_qtimer_ns-timestamp;
-        if(!found || distance<best) { found=true;best=distance;selected=index; }
-    }
-    if(!found) return DecodeStatus::no_timestamped_record;
+    std::uint64_t epoch{};
+    const auto selected = nearest_pose_slot(query_qtimer_ns, [&](std::uint32_t slot) {
+        return detail::u64(base + slot * pose_slot_bytes + 32);
+    }, epoch);
+    if(selected == slot_count) return DecodeStatus::no_timestamped_record;
     return decode_pose_record(base+selected*pose_slot_bytes,pose_slot_bytes,selected,out);
 }
 

@@ -365,10 +365,10 @@ public:
             const auto first=__atomic_load_n(index,__ATOMIC_ACQUIRE);
             std::array<std::uint8_t,pose_output::pose_slot_bytes> copy{},confirm{};
             if(first<spec_.count) {
-                const volatile std::uint8_t *slot=base+spec_.offset+first*spec_.element;
-                for(std::size_t i=0;i<copy.size();++i) copy[i]=slot[i];
+                const auto *slot = base + spec_.offset + first * spec_.element;
+                copy_record(slot, copy);
                 std::atomic_thread_fence(std::memory_order_acquire);
-                for(std::size_t i=0;i<confirm.size();++i) confirm[i]=slot[i];
+                copy_record(slot, confirm);
             }
             std::atomic_thread_fence(std::memory_order_acquire);
             if(!sync(DMA_BUF_SYNC_END|DMA_BUF_SYNC_READ)) return false;
@@ -389,34 +389,39 @@ public:
         std::lock_guard<std::mutex> guard(read_mutex_);
         ++history_queries_;
         if(spec_.id!=head::RingId::pose || !query_qtimer_ns) { ++history_unavailable_;return false; }
-        // Same native no-generation boundary as latest(). The immutable copy
-        // covers the complete original history, not an AP sampling cache.
+        // Inspect every native epoch, then verify the selected record within
+        // the same DMA read interval. The wrapping index is not a generation.
         for(unsigned attempt=0;attempt<3;++attempt) {
             if(!sync(DMA_BUF_SYNC_START|DMA_BUF_SYNC_READ)) { ++history_io_errors_;return false; }
             const auto *base=static_cast<const std::uint8_t *>(host_);
             const auto *index=reinterpret_cast<const std::uint32_t *>(base+spec_.index);
             const auto first=__atomic_load_n(index,__ATOMIC_ACQUIRE);
-            std::array<std::uint8_t,pose_output::pose_ring_bytes> snapshot{};
-            std::memcpy(snapshot.data(),&first,sizeof(first));
-            const volatile std::uint8_t *records=base+spec_.offset;
-            for(std::size_t i=pose_output::header_bytes;i<snapshot.size();++i)
-                snapshot[i]=records[i-pose_output::header_bytes];
-            pose_output::PoseSnapshot selected{};
-            const auto decoded=pose_output::decode_historical_pose_snapshot(snapshot.data(),snapshot.size(),
-                                                                             query_qtimer_ns,selected);
-            std::array<std::uint8_t,pose_output::pose_slot_bytes> confirm{};
-            if(decoded==pose_output::DecodeStatus::ok) {
-                const volatile std::uint8_t *record=records+selected.published_index*spec_.element;
-                for(std::size_t i=0;i<confirm.size();++i) confirm[i]=record[i];
+            const auto *records = base + spec_.offset;
+            std::uint64_t epoch{};
+            auto slot = std::uint32_t(pose_output::slot_count);
+            if (first < spec_.count) {
+                slot = pose_output::nearest_pose_slot(query_qtimer_ns, [&](std::uint32_t i) {
+                    const auto *stamp = records + i * spec_.element + 32;
+                    return __atomic_load_n(reinterpret_cast<const std::uint64_t *>(stamp), __ATOMIC_RELAXED);
+                }, epoch);
+            }
+            PoseBytes copy, confirm;
+            if (slot < spec_.count) {
+                const auto *record = records + slot * spec_.element;
+                copy_record(record, copy);
+                std::atomic_thread_fence(std::memory_order_acquire);
+                copy_record(record, confirm);
             }
             std::atomic_thread_fence(std::memory_order_acquire);
             if(!sync(DMA_BUF_SYNC_END|DMA_BUF_SYNC_READ)) { ++history_io_errors_;return false; }
-            // History spans 80 independent completed records. The current
-            // publication index may advance while an older selected record
-            // stays unchanged; it is not a generation for the whole ring.
-            if(decoded!=pose_output::DecodeStatus::ok) { ++history_unavailable_;return false; }
-            const auto *copy=snapshot.data()+pose_output::header_bytes+selected.published_index*spec_.element;
-            if(!std::equal(confirm.begin(),confirm.end(),copy)) { ++history_interference_;continue; }
+            if(slot >= spec_.count) { ++history_unavailable_;return false; }
+            if(copy != confirm || pose_output::detail::u64(copy.data() + 32) != epoch) {
+                ++history_interference_;continue;
+            }
+            pose_output::PoseSnapshot selected{};
+            if(pose_output::decode_pose_record(copy.data(), copy.size(), slot, selected) != pose_output::DecodeStatus::ok) {
+                ++history_unavailable_;return false;
+            }
             out.sample_qtimer_ns=selected.timestamp_ns;
             out.position=selected.translation;out.orientation_xyzw=selected.rotation_xyzw;
             ++history_returned_;return true;
@@ -453,6 +458,17 @@ public:
         return ok;
     }
 private:
+    using PoseBytes = std::array<std::uint8_t, pose_output::pose_slot_bytes>;
+    static void copy_record(const std::uint8_t *record, PoseBytes &out)
+    {
+        // The DMA mapping is page aligned, with a 64-byte header and 192-byte
+        // records. Force independent aligned loads on each observation.
+        static_assert(pose_output::header_bytes % 8 == 0 && pose_output::pose_slot_bytes % 8 == 0);
+        for (std::size_t i = 0; i < out.size(); i += sizeof(std::uint64_t)) {
+            const auto word = __atomic_load_n(reinterpret_cast<const std::uint64_t *>(record + i), __ATOMIC_RELAXED);
+            std::memcpy(out.data() + i, &word, sizeof(word));
+        }
+    }
     bool sync(std::uint64_t flags)
     {
         dma_buf_sync request{flags};

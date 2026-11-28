@@ -1,3 +1,9 @@
+xr-head-tracking (0.1.23) unstable; urgency=medium
+
+  * Scan native pose epochs and verify only the selected history record.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 02:26:00 +0800
+
 xr-head-tracking (0.1.22) unstable; urgency=medium
 
   * Use demand-driven IMX capture in the shared camera owner.
