@@ -1,3 +1,9 @@
+xr-head-tracking (0.1.26) unstable; urgency=medium
+
+  * Use the shared camera producer with exposure deadline recovery.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 04:35:00 +0800
+
 xr-head-tracking (0.1.25) unstable; urgency=medium
 
   * Build the four-camera exporter with demand-driven long-exposure transport.
