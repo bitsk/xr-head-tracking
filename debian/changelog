@@ -1,3 +1,9 @@
+xr-head-tracking (0.1.24) unstable; urgency=medium
+
+  * Build the shared capture producer with vectorized RAW10 unpacking.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 02:33:53 +0800
+
 xr-head-tracking (0.1.23) unstable; urgency=medium
 
   * Scan native pose epochs and verify only the selected history record.
