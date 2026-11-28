@@ -1,3 +1,9 @@
+xr-head-tracking (0.1.25) unstable; urgency=medium
+
+  * Build the four-camera exporter with demand-driven long-exposure transport.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 02:55:45 +0800
+
 xr-head-tracking (0.1.24) unstable; urgency=medium
 
   * Build the shared capture producer with vectorized RAW10 unpacking.
