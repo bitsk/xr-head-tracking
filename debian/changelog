@@ -1,3 +1,9 @@
+xr-head-tracking (0.1.18) unstable; urgency=medium
+
+  * Read the MIX configuration and calibration from the local headset.
+
+ -- bits <bigbits@hackx.cc>  Sat, 28 Nov 2026 13:43:11 +0800
+
 xr-head-tracking (0.1.17) unstable; urgency=medium
 
   * Validate the copied native record independently of publication into other

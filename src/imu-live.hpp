@@ -91,15 +91,9 @@ inline std::uint64_t boottime_ns()
     return static_cast<std::uint64_t>(now.tv_sec) * 1000000000ULL + now.tv_nsec;
 }
 
-// Use the installed coreutils program through argv, never through a shell.
-// Verify the raw files, then apply only the proven config6 LF normalization.
-inline bool verified_xml(const char *variable, const char *expected, std::string &xml)
+// VR700 private profiles carry the expected digests of their imported XML.
+inline bool matches_xml_hash(const char *variable, const char *path, const char *expected)
 {
-    const char *path = std::getenv(variable);
-    if (!path || path[0] != '/') {
-        report("xml_path", failure(EINVAL), std::string(variable) + " must name an absolute stock XML path");
-        return false;
-    }
     int descriptors[2];
     if (pipe2(descriptors, O_CLOEXEC) != 0) {
         report("xml_hash_pipe", failure(errno));
@@ -135,8 +129,21 @@ inline bool verified_xml(const char *variable, const char *expected, std::string
     report("xml_hash", matched ? Result{} : failure(rc ? rc : EINVAL),
            std::string(variable) + " path=" + path + " expected=" + expected +
            " actual=" + output.substr(0, std::min<std::size_t>(64, output.size())));
-    if (!matched || !text_file(path, xml) || xml.empty() || xml.find('\0') != std::string::npos)
+    return matched;
+}
+
+inline bool read_xml(const char *variable, const char *expected, std::string &xml)
+{
+    const char *path = std::getenv(variable);
+    if (!path || path[0] != '/') {
+        report("xml_path", failure(EINVAL), std::string(variable) + " requires an absolute XML path");
         return false;
+    }
+    if (expected && !matches_xml_hash(variable, path, expected)) return false;
+    if (!text_file(path, xml) || xml.empty() || xml.find('\0') != std::string::npos) {
+        report("xml_input", failure(EINVAL), std::string(variable) + " cannot read XML from " + path);
+        return false;
+    }
     return true;
 }
 
@@ -780,25 +787,17 @@ inline int run(int session, const std::string &uri)
         report("imu_live_gate", failure(EINVAL), "A081_QVR_CVP_MODE must be stock or disabled");
         return 2;
     }
-    // The stock parser and Tracker3_5Core branches support this exact XML
-    // option. It disables CVP work; it does not emulate a CVP service or alter
-    // the signed algorithm. See cvp-start-dependency.json.
-    const char *config_hash = cvp_mode == "disabled"
-        ? "f67e7189447212a13b82bb18cc14161221e84d1f36eece205eed6a61ed9be276"
-        : "aeef461d9ac5b191f0d2c3e83de3a5d45f305b0f7286c8fc4c5bcecb3b612db9";
-    const char *calibration_hash = "eeee483e5ac268a85cd2b6ba69241bb951612045fe05d61de2f35301d816ac00";
+    const char *config_hash = nullptr;
+    const char *calibration_hash = nullptr;
     if (vr700) {
-        // VR700 ships the same tracker, CVP DSP library and stock XML as
-        // the analyzed algorithm. Both exact XML variants use its existing
-        // CvpConfig.enable branch. Calibration is per device and
-        // its expected digest comes from the private imported session profile.
-        const char *profile_config_hash = std::getenv("XR_HEAD_CONFIG_SHA256");
+        // The VR700 session profile selects and validates its own XML variant.
+        config_hash = std::getenv("XR_HEAD_CONFIG_SHA256");
         calibration_hash = std::getenv("XR_HEAD_CALIBRATION_SHA256");
-        if (!profile_config_hash || std::strcmp(profile_config_hash, config_hash) ||
-            !calibration_hash || std::strlen(calibration_hash) != 64 ||
-            std::strspn(calibration_hash, "0123456789abcdef") != 64) {
-            report("imu_live_gate", failure(EINVAL), "VR700 requires the pinned config variant digest and a private calibration digest");
-            return 2;
+        for (const char *digest : {config_hash, calibration_hash}) {
+            if (!digest || std::strlen(digest) != 64 || std::strspn(digest, "0123456789abcdef") != 64) {
+                report("imu_live_gate", failure(EINVAL), "VR700 requires its private profile XML digests");
+                return 2;
+            }
         }
         std::string compatible;
         if (!text_file("/proc/device-tree/compatible", compatible) ||
@@ -808,13 +807,12 @@ inline int run(int session, const std::string &uri)
         }
     }
     if (!text_file("/proc/device-tree/model", model) || model.find(vr700 ? "VR700" : "A081") == std::string::npos ||
-        !verified_xml("A081_QVR_CONFIG6", config_hash, config) ||
-        !verified_xml("A081_QVR_CALIBRATION", calibration_hash, calibration)) {
-        report("imu_live_gate", failure(EINVAL), "Matching device identity, pinned config variant and original calibration are required before mutation");
+        !read_xml("A081_QVR_CONFIG6", config_hash, config) ||
+        !read_xml("A081_QVR_CALIBRATION", calibration_hash, calibration)) {
+        report("imu_live_gate", failure(EINVAL), "Matching device identity, a readable configuration and headset calibration are required");
         return 2;
     }
-    report("config_variant", {}, "device=" + device + " cvp_mode=" + cvp_mode +
-           " config_sha256=" + config_hash + " signed_algorithm=unchanged calibration=original");
+    report("config_variant", {}, "device=" + device + " cvp_mode=" + cvp_mode + " calibration=local");
     config.erase(std::remove(config.begin(), config.end(), '\n'), config.end());
     std::cout << "stage=imu_live_scope max_input_seconds=" << (visual ? 370 : 5) << " max_notifications=" << (visual ? 200000 : 5000) <<
                  " source=real_see_low_latency camera_input=" << (visual ? "real_qcft_four_camera" : "none")

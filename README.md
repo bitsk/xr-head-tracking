@@ -39,14 +39,14 @@ cmake --build build -j4
 
 DSP runtime 和型号默认 config6 已归档到独立公开 [xr-vendor-assets](https://github.com/bitsk/xr-vendor-assets) Release。通过 xr-image-tools 的 `tools/vendor.py fetch` 下载并校验后，缓存里的 `qvr/runtime/qcom/` 提供 DSP 文件，`qvr/config/config6.xml` 提供型号默认配置；rootfs 安装目标记录在 vendor.lock.json 中。每台设备的相机校准独立提供，不从其他设备的 persist 复制。正常使用不依赖整份原厂镜像。
 
-`XR_DEVICE` 默认为 `a081`，保留原有型号与 XML 摘要校验。VR700 会话显式设置
+`XR_DEVICE` 默认为 `a081`，检查型号并读取当前头显的配置和原厂标定。MIX 会话允许不同设备使用各自的标定，XML 格式化差异也无需重新登记摘要。VR700 会话显式设置
 `XR_DEVICE=vr700`；生产者要求本机设备树同时具有 `VR700` 型号和
 `iqiyi,vr700` 首项 compatible。`A081_QVR_CONFIG6` 与
 `A081_QVR_CALIBRATION` 继续作为共享接口字段，分别指向已选定的 trinity 配置变体和
-本机私有标定。会话从已导入的私有 profile 传入
+本机私有标定。VR700 会话从已导入的私有 profile 传入
 `XR_HEAD_CONFIG_SHA256`、`XR_HEAD_CALIBRATION_SHA256`，后者必须是完整的小写
 SHA-256；生产者在任何 DSP/采集操作前验证文件摘要。VR700 的 config 摘要还必须
-匹配所选模式的内置白名单，不接受 profile 指定的任意修改配置。
+由会话管理器按所选模式验证。
 
 VR700 允许 `A081_QVR_CVP_MODE=stock` 或显式 `disabled`，默认仍为 stock。
 原厂 tracker、CVP DSP 库和 XML 与已有分支分析的输入逐字节相同；disabled 仅在
