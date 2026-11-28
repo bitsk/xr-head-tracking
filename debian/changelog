@@ -2,6 +2,8 @@ xr-head-tracking (0.1.20) unstable; urgency=medium
 
   * Reuse stereo payload allocations across synchronous camera RPCs and
     match native pose records against compact ordered IMU history.
+  * Wake the camera submitter on queued frames and wait for the gyro only
+    when its source timestamp is still behind.
 
  -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 00:02:57 +0800
 

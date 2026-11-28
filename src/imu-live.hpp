@@ -526,6 +526,7 @@ public:
         wake_.wait_for(lock,std::chrono::milliseconds(20));
         return !failed_.load();
     }
+    bool failed() const { return failed_.load(); }
     std::uint64_t latest_time() const { return latest_boot_.load(); }
     std::uint64_t samples() const { return gyro_samples_.load(); }
     void camera_submitted(std::uint64_t time) { camera_time_=time; }
@@ -663,89 +664,92 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
     head::Bytes tracking, controllers;
     bool ok=true;
     while(!interrupted && boottime_ns()<deadline && reader.samples()<max_notifications) {
-        if(!reader.wait()) { ok=false;break; }
-        if(visual && visual->done.load()) {
+        if(reader.failed()) { ok=false;break; }
+        if(!visual) {
+            if(!reader.wait()) { ok=false;break; }
+            continue;
+        }
+        if(visual->done.load()) {
             if(visual->result.load()!=0) { ok=false;break; }
             if(visual->groups.empty()) break;
         }
+        if(!visual->groups.wait_for_group(std::chrono::milliseconds(20))) continue;
         const auto last=reader.latest_time();
-        if(!last) continue;
-        if (visual) {
-            // The native QDI thread advances HRP independently. This
-            // caller only submits real camera groups once source time reached
-            // their capture time; it never drains or injects IMU notifications.
-            camera::FrameGroup group;
-            if (visual->groups.take(last, group)) {
-                if (group.submit_boottime_ns <= last_camera_time ||
-                    group.frames[0].image.sequence > INT32_MAX || group.frames[2].image.sequence > INT32_MAX ||
-                    std::any_of(group.frames.begin(), group.frames.end(), [](const auto &frame) {
-                        return frame.image.y8.size() != camera::image_bytes;
-                    })) {
-                    report("camera_group", failure(EINVAL), "Invalid real stereo payload/order"); ok = false; break;
-                }
-                // Stock VRTrackerF skips frames whose AE-active flag is false
-                // and enforces a 30,303,030ns SOE interval before DSP submission.
-                // In our kernel three-phase schedule only phase2 is the held-AE
-                // tracking exposure. Controller export still receives both short
-                // phases, with their real sensor frame numbers and timestamps.
-                const auto &tracking_meta = group.frames[0].timing;
-                camera::StockY8NativeTime qvr_time{};
-                if (!camera::stock_a081_y8_native_time(tracking_meta.sof_qtimer,
-                        camera::frame_exposure_ns(tracking_meta, visual->exposure_ns), qvr_time)) {
-                    report("camera_group", failure(EINVAL), "Invalid real tracking exposure time"); ok = false; break;
-                }
-                const bool short_phase = camera::valid_pattern_exposure(tracking_meta) &&
-                    tracking_meta.exposure_phase != 2;
-                const bool rate_skip = last_qvr_exposure_start &&
-                    (qvr_time.exposure_start_qtimer_ns <= last_qvr_exposure_start ||
-                     qvr_time.exposure_start_qtimer_ns - last_qvr_exposure_start < 30303030ULL);
-                if (short_phase || rate_skip) {
-                    if (short_phase) ++camera_short_skipped; else ++camera_rate_skipped;
-                    continue;
-                }
-                if (!camera::side_by_side(group.frames[0].image.y8, group.frames[1].image.y8, tracking) ||
-                    !camera::side_by_side(group.frames[2].image.y8, group.frames[3].image.y8, controllers)) {
-                    report("camera_group", failure(EINVAL), "Invalid stereo payload"); ok = false; break;
-                }
-                // The real QCFT SOF counter is the same19.2MHz QTimer
-                // as native IMU. Apply625/12 and original exposure arithmetic
-                // directly, avoiding a BOOTTIME/NTP conversion round trip.
-                const auto camera_begin_ns = boottime_ns();
-                const auto r = module.camera_frame_from_qtimer_sof(group.frames[0].timing.sof_qtimer,
-                    camera::frame_exposure_ns(group.frames[0].timing, visual->exposure_ns), tracking, controllers,
-                    static_cast<std::int32_t>(group.frames[0].image.sequence),
-                    static_cast<std::int32_t>(group.frames[2].image.sequence));
-                last_camera_rpc_ns = boottime_ns() - camera_begin_ns;
-                if (!r || xr_diagnostic_logs_enabled()) report("camera_frame", r, "submit_boottime_ns=" + std::to_string(group.submit_boottime_ns) +
-                       " rpc_wall_ns=" + std::to_string(last_camera_rpc_ns) +
-                       " tracking_frame=" + std::to_string(group.frames[0].image.sequence) +
-                       " controller_frame=" + std::to_string(group.frames[2].image.sequence));
-                if (!r) { ok = false; break; }
-                if (camera_calls == 0 && xr_recording_enabled() && xr_recording_room(std::getenv("A081_QVR_OUTPUT_DIR"))) {
-                    const std::string output = std::getenv("A081_QVR_OUTPUT_DIR");
-                    for (unsigned slot = 0; slot < 4; ++slot)
-                        camera::save_bytes(output + "/camera-slot" + std::to_string(slot) +
-                                           "-first-submitted.y8", group.frames[slot].image.y8);
-                }
-                if (xr_diagnostic_logs_enabled()) {
-                    std::lock_guard<std::mutex> log(camera::output_mutex);
-                    std::cout << "stage=camera_group_submitted submit_boottime_ns=" << group.submit_boottime_ns;
-                    for (unsigned slot = 0; slot < 4; ++slot) {
-                        const auto &f = group.frames[slot];
-                        std::cout << " slot" << slot << "=" << f.timing.stream_id << ',' << f.image.sequence << ','
-                                  << f.image.buffer_index << ',' << f.timing.enqueue_cookie << ',' << f.timing.sof_boottime_ns;
-                    }
-                    std::cout << " fields=stream_id,sequence,index,cookie,sof_boottime_ns" << std::endl;
-                }
-                ++camera_calls; last_camera_time = group.submit_boottime_ns;
-                reader.camera_submitted(last_camera_time);
-                last_qvr_exposure_start = qvr_time.exposure_start_qtimer_ns;
-                // This same group's synchronous QVR camera RPC returned OK.
-                // It is not a global DSP-idle barrier and does not wait for
-                // hand inference; future original IMU/camera calls continue.
-                visual->hand_export.frame(group);
-            }
+        // QDI advances HRP independently. Wait on the gyro only if the
+        // queued camera group is ahead of its most recent source timestamp.
+        camera::FrameGroup group;
+        if(!visual->groups.take(last, group)) {
+            if(!reader.wait()) { ok=false;break; }
+            continue;
         }
+        if (group.submit_boottime_ns <= last_camera_time ||
+            group.frames[0].image.sequence > INT32_MAX || group.frames[2].image.sequence > INT32_MAX ||
+            std::any_of(group.frames.begin(), group.frames.end(), [](const auto &frame) {
+                return frame.image.y8.size() != camera::image_bytes;
+            })) {
+            report("camera_group", failure(EINVAL), "Invalid real stereo payload/order"); ok = false; break;
+        }
+        // Stock VRTrackerF skips frames whose AE-active flag is false
+        // and enforces a 30,303,030ns SOE interval before DSP submission.
+        // In our kernel three-phase schedule only phase2 is the held-AE
+        // tracking exposure. Controller export still receives both short
+        // phases, with their real sensor frame numbers and timestamps.
+        const auto &tracking_meta = group.frames[0].timing;
+        camera::StockY8NativeTime qvr_time{};
+        if (!camera::stock_a081_y8_native_time(tracking_meta.sof_qtimer,
+                camera::frame_exposure_ns(tracking_meta, visual->exposure_ns), qvr_time)) {
+            report("camera_group", failure(EINVAL), "Invalid real tracking exposure time"); ok = false; break;
+        }
+        const bool short_phase = camera::valid_pattern_exposure(tracking_meta) &&
+            tracking_meta.exposure_phase != 2;
+        const bool rate_skip = last_qvr_exposure_start &&
+            (qvr_time.exposure_start_qtimer_ns <= last_qvr_exposure_start ||
+             qvr_time.exposure_start_qtimer_ns - last_qvr_exposure_start < 30303030ULL);
+        if (short_phase || rate_skip) {
+            if (short_phase) ++camera_short_skipped; else ++camera_rate_skipped;
+            continue;
+        }
+        if (!camera::side_by_side(group.frames[0].image.y8, group.frames[1].image.y8, tracking) ||
+            !camera::side_by_side(group.frames[2].image.y8, group.frames[3].image.y8, controllers)) {
+            report("camera_group", failure(EINVAL), "Invalid stereo payload"); ok = false; break;
+        }
+        // The real QCFT SOF counter is the same19.2MHz QTimer
+        // as native IMU. Apply625/12 and original exposure arithmetic
+        // directly, avoiding a BOOTTIME/NTP conversion round trip.
+        const auto camera_begin_ns = boottime_ns();
+        const auto r = module.camera_frame_from_qtimer_sof(group.frames[0].timing.sof_qtimer,
+            camera::frame_exposure_ns(group.frames[0].timing, visual->exposure_ns), tracking, controllers,
+            static_cast<std::int32_t>(group.frames[0].image.sequence),
+            static_cast<std::int32_t>(group.frames[2].image.sequence));
+        last_camera_rpc_ns = boottime_ns() - camera_begin_ns;
+        if (!r || xr_diagnostic_logs_enabled()) report("camera_frame", r, "submit_boottime_ns=" + std::to_string(group.submit_boottime_ns) +
+               " rpc_wall_ns=" + std::to_string(last_camera_rpc_ns) +
+               " tracking_frame=" + std::to_string(group.frames[0].image.sequence) +
+               " controller_frame=" + std::to_string(group.frames[2].image.sequence));
+        if (!r) { ok = false; break; }
+        if (camera_calls == 0 && xr_recording_enabled() && xr_recording_room(std::getenv("A081_QVR_OUTPUT_DIR"))) {
+            const std::string output = std::getenv("A081_QVR_OUTPUT_DIR");
+            for (unsigned slot = 0; slot < 4; ++slot)
+                camera::save_bytes(output + "/camera-slot" + std::to_string(slot) +
+                                   "-first-submitted.y8", group.frames[slot].image.y8);
+        }
+        if (xr_diagnostic_logs_enabled()) {
+            std::lock_guard<std::mutex> log(camera::output_mutex);
+            std::cout << "stage=camera_group_submitted submit_boottime_ns=" << group.submit_boottime_ns;
+            for (unsigned slot = 0; slot < 4; ++slot) {
+                const auto &f = group.frames[slot];
+                std::cout << " slot" << slot << "=" << f.timing.stream_id << ',' << f.image.sequence << ','
+                          << f.image.buffer_index << ',' << f.timing.enqueue_cookie << ',' << f.timing.sof_boottime_ns;
+            }
+            std::cout << " fields=stream_id,sequence,index,cookie,sof_boottime_ns" << std::endl;
+        }
+        ++camera_calls; last_camera_time = group.submit_boottime_ns;
+        reader.camera_submitted(last_camera_time);
+        last_qvr_exposure_start = qvr_time.exposure_start_qtimer_ns;
+        // This same group's synchronous QVR camera RPC returned OK.
+        // It is not a global DSP-idle barrier and does not wait for
+        // hand inference; future original IMU/camera calls continue.
+        visual->hand_export.frame(group);
     }
     reader.stop();
     {
