@@ -1,3 +1,9 @@
+xr-head-tracking (0.1.22) unstable; urgency=medium
+
+  * Use demand-driven IMX capture in the shared camera owner.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 00:28:37 +0800
+
 xr-head-tracking (0.1.21) unstable; urgency=medium
 
   * Build the live capture plugin with direct stereo frame export.
