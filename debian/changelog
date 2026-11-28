@@ -1,3 +1,10 @@
+xr-head-tracking (0.1.19) unstable; urgency=medium
+
+  * Pack stereo camera images only for groups submitted to the tracker and
+    reuse the two output buffers across submissions.
+
+ -- bits <bigbits@hackx.cc>  Sat, 28 Nov 2026 21:41:39 +0800
+
 xr-head-tracking (0.1.18) unstable; urgency=medium
 
   * Read the MIX configuration and calibration from the local headset.

@@ -653,6 +653,7 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
     std::uint64_t last_qvr_exposure_start=0,camera_short_skipped=0,camera_rate_skipped=0;
     NativePoseReader reader(input,pose_ring,stream);
     if(!reader.start(axes)) { report("native_reader_start",failure(EIO));return false; }
+    head::Bytes tracking, controllers;
     bool ok=true;
     while(!interrupted && boottime_ns()<deadline && reader.samples()<max_notifications) {
         if(!reader.wait()) { ok=false;break; }
@@ -668,11 +669,11 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
             // their capture time; it never drains or injects IMU notifications.
             camera::FrameGroup group;
             if (visual->groups.take(last, group)) {
-                head::Bytes tracking, controllers;
                 if (group.submit_boottime_ns <= last_camera_time ||
                     group.frames[0].image.sequence > INT32_MAX || group.frames[2].image.sequence > INT32_MAX ||
-                    !camera::side_by_side(group.frames[0].image.y8, group.frames[1].image.y8, tracking) ||
-                    !camera::side_by_side(group.frames[2].image.y8, group.frames[3].image.y8, controllers)) {
+                    std::any_of(group.frames.begin(), group.frames.end(), [](const auto &frame) {
+                        return frame.image.y8.size() != camera::image_bytes;
+                    })) {
                     report("camera_group", failure(EINVAL), "Invalid real stereo payload/order"); ok = false; break;
                 }
                 // Stock VRTrackerF skips frames whose AE-active flag is false
@@ -694,6 +695,10 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
                 if (short_phase || rate_skip) {
                     if (short_phase) ++camera_short_skipped; else ++camera_rate_skipped;
                     continue;
+                }
+                if (!camera::side_by_side(group.frames[0].image.y8, group.frames[1].image.y8, tracking) ||
+                    !camera::side_by_side(group.frames[2].image.y8, group.frames[3].image.y8, controllers)) {
+                    report("camera_group", failure(EINVAL), "Invalid stereo payload"); ok = false; break;
                 }
                 // The real QCFT SOF counter is the same19.2MHz QTimer
                 // as native IMU. Apply625/12 and original exposure arithmetic
