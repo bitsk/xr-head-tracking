@@ -29,6 +29,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <linux/dma-buf.h>
 #include <misc/fastrpc.h>
 #include <poll.h>
@@ -180,8 +181,8 @@ struct Sample {
     std::uint64_t time{};
     std::array<float, 3> value{};
     bool gyro{};
-    xr::see::Packet source{}; // Original native record and measured clock tuple.
-    std::uint64_t qtimer_ns() const { return xr::see::get64(source.event,16); }
+    std::uint64_t qtimer_ns{};
+    std::int64_t qtimer_to_boottime_ns{};
 };
 #include "see-input.hpp"
 
@@ -543,6 +544,7 @@ public:
 private:
     void run(const std::array<int,3> &axes) {
         std::deque<Sample> history[2];
+        std::vector<Sample> batch;
         std::deque<pose_output::PoseSnapshot> pending;
         std::uint64_t observed_epoch=0,published_epoch=0;
         while(!stopping_.load()) {
@@ -553,7 +555,7 @@ private:
                 failed_=true;break;
             }
             if(!ready) continue;
-            std::vector<Sample> batch;
+            batch.clear();
             if(!input_.read_batch(batch,axes)) { failed_=true;break; }
             for(const auto &sample:batch) {
                 auto &cache=history[sample.gyro ? 1 : 0];cache.push_back(sample);
@@ -587,20 +589,25 @@ private:
             auto selected=pending.rend();auto gyro=history[1].end();
             for(auto candidate=pending.rbegin();candidate!=pending.rend();++candidate) {
                 if(candidate->timestamp_ns<=published_epoch) break;
-                gyro=std::find_if(history[1].begin(),history[1].end(),[&](const Sample &sample) {
-                    return sample.qtimer_ns()==candidate->timestamp_ns;
-                });
-                if(gyro!=history[1].end()) { selected=candidate;break; }
+                gyro=std::lower_bound(history[1].begin(),history[1].end(),candidate->timestamp_ns,
+                    [](const Sample &sample,std::uint64_t epoch) { return sample.qtimer_ns<epoch; });
+                if(gyro!=history[1].end() && gyro->qtimer_ns==candidate->timestamp_ns) {
+                    selected=candidate;break;
+                }
             }
             if(selected==pending.rend()) { ++unmatched_;continue; }
             pose=*selected;
-            auto accel=history[0].rbegin();
-            const auto distance=[&](const Sample &sample) {
-                const auto a=sample.qtimer_ns(),g=gyro->qtimer_ns();return a>g ? a-g : g-a;
-            };
-            for(auto candidate=history[0].rbegin();candidate!=history[0].rend();++candidate)
-                if(distance(*candidate)<distance(*accel)) accel=candidate;
-            const __int128 accel_boot=static_cast<__int128>(accel->qtimer_ns())+gyro->source.qtimer_to_boottime_ns;
+            // read_batch verifies strict QTimer order for each sensor. On an
+            // equal-distance tie retain the newer accel, as in the reverse scan.
+            auto accel=std::lower_bound(history[0].begin(),history[0].end(),gyro->qtimer_ns,
+                [](const Sample &sample,std::uint64_t epoch) { return sample.qtimer_ns<epoch; });
+            if(accel==history[0].end()) {
+                --accel;
+            } else if(accel!=history[0].begin()) {
+                auto previous=std::prev(accel);
+                if(gyro->qtimer_ns-previous->qtimer_ns < accel->qtimer_ns-gyro->qtimer_ns) accel=previous;
+            }
+            const __int128 accel_boot=static_cast<__int128>(accel->qtimer_ns)+gyro->qtimer_to_boottime_ns;
             if(accel_boot<=0 || accel_boot>UINT64_MAX) { failed_=true;break; }
             a081_tracking_packet packet{};
             packet.flags=A081_TRACKING_IMU;

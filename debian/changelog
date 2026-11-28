@@ -1,3 +1,10 @@
+xr-head-tracking (0.1.20) unstable; urgency=medium
+
+  * Reuse stereo payload allocations across synchronous camera RPCs and
+    match native pose records against compact ordered IMU history.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 00:02:57 +0800
+
 xr-head-tracking (0.1.19) unstable; urgency=medium
 
   * Pack stereo camera images only for groups submitted to the tracker and

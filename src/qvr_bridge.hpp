@@ -63,13 +63,13 @@ public:
     // The QCFT caller requires the physical gate, fixed controls and verified
     // metadata association. RPC success alone does not establish valid 6DoF.
     Result camera_frame(std::uint64_t aligned_capture_time_ns,
-                        const head::Bytes &tracking_pair, const head::Bytes &controller_pair,
+                        head::Bytes &tracking_pair, head::Bytes &controller_pair,
                         std::int32_t frame_number, std::int32_t aux_frame_number);
     // Same import using recovered CamX/Y8 exposure arithmetic directly on
     // frame-associated19.2MHz QTimer SOF. No BOOTTIME offset round trip.
     // Effective exposure must belong to this frame; EOF/receipt is not SOF.
     Result camera_frame_from_qtimer_sof(std::uint64_t sof_qtimer_ticks, std::uint64_t effective_exposure_ns,
-                                 const head::Bytes &tracking_pair, const head::Bytes &controller_pair,
+                                 head::Bytes &tracking_pair, head::Bytes &controller_pair,
                                  std::int32_t frame_number, std::int32_t aux_frame_number);
     // qurt_sysclock_get_hw_ticks(), not nanoseconds or CLOCK_MONOTONIC.
     // Available after open; out is changed only on RPC success.

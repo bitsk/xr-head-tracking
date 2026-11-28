@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "qvr_bridge.hpp"
+#include <utility>
 #include <xr/device/a081_camera_timing.hpp>
 
 #include <algorithm>
@@ -220,23 +221,28 @@ Result QvrModule::stop()
 }
 
 Result QvrModule::camera_frame(std::uint64_t aligned_capture_time_ns,
-                              const head::Bytes &tracking_pair, const head::Bytes &controller_pair,
+                              head::Bytes &tracking_pair, head::Bytes &controller_pair,
                               std::int32_t frame_number, std::int32_t aux_frame_number)
 {
     if (!initialized_ || !started_) return local_failure(EINVAL);
     constexpr std::size_t pair_bytes = 1280u * 480u;
     if (!aligned_capture_time_ns || tracking_pair.size() != pair_bytes || controller_pair.size() != pair_bytes)
         return local_failure(EINVAL);
-    const std::vector<head::CameraId64> ids{
+    static const std::vector<head::CameraId64> ids{
         head::camera_id("trackingA"), head::camera_id("trackingB"),
         head::camera_id("ctrl-trackingA"), head::camera_id("ctrl-trackingB")};
-    auto call = head::qvr_camera_frame(1280, 480, aligned_capture_time_ns, tracking_pair,
-                                      controller_pair, ids, frame_number, aux_frame_number);
-    return invoke(fd_, handle_, call);
+    auto call = head::qvr_camera_frame(1280, 480, aligned_capture_time_ns, std::move(tracking_pair),
+                                      std::move(controller_pair), ids, frame_number, aux_frame_number);
+    const Result result = invoke(fd_, handle_, call);
+    // The synchronous ioctl has consumed both inputs. Reuse their allocations
+    // when packing the next stereo group, including after a failed submission.
+    tracking_pair.swap(call.inputs[1]);
+    controller_pair.swap(call.inputs[2]);
+    return result;
 }
 
 Result QvrModule::camera_frame_from_qtimer_sof(std::uint64_t sof_qtimer_ticks, std::uint64_t effective_exposure_ns,
-                                       const head::Bytes &tracking_pair, const head::Bytes &controller_pair,
+                                       head::Bytes &tracking_pair, head::Bytes &controller_pair,
                                        std::int32_t frame_number, std::int32_t aux_frame_number)
 {
     camera::StockY8NativeTime time;

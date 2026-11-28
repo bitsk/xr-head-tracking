@@ -98,7 +98,7 @@ public:
             counter_[kind]=counter;last_[kind]=time;++samples_[kind];
             last_raw_[kind]=xr::see::get64(packet.event,16);
             last_anchor_[kind]=packet.clock_anchor_qtimer_ns;
-            Sample sample{time,{},kind==1,packet};
+            Sample sample{time,{},kind==1,last_raw_[kind],packet.qtimer_to_boottime_ns};
             for(unsigned axis=0;axis<3;++axis)
                 sample.value[axis]=xyz[std::abs(axes[axis])-1]*(axes[axis]<0 ? -1.0f : 1.0f);
             batch.push_back(sample);
