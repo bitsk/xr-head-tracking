@@ -674,6 +674,7 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
     const auto deadline = continuous ? UINT64_MAX : start + (visual ? 370000000000ULL : 5000000000ULL);
     const std::uint64_t max_notifications = continuous ? UINT64_MAX : (visual ? 200000 : 5000);
     std::uint64_t camera_calls=0,last_camera_time=0,last_camera_rpc_ns=0;
+    std::uint64_t max_camera_interval_ns=0, last_camera_anchor=0, camera_anchor_changes=0;
     std::uint64_t last_qvr_exposure_start=0,camera_short_skipped=0,camera_rate_skipped=0;
     NativePoseReader reader(input,pose_ring,stream);
     if(!reader.start(axes)) { report("native_reader_start",failure(EIO));return false; }
@@ -759,6 +760,11 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
             }
             std::cout << " fields=stream_id,sequence,index,cookie,sof_boottime_ns" << std::endl;
         }
+        if (last_camera_time)
+            max_camera_interval_ns = std::max(max_camera_interval_ns, group.submit_boottime_ns - last_camera_time);
+        if (last_camera_anchor && tracking_meta.phase_anchor_sof_qtimer != last_camera_anchor)
+            ++camera_anchor_changes;
+        last_camera_anchor = tracking_meta.phase_anchor_sof_qtimer;
         ++camera_calls; last_camera_time = group.submit_boottime_ns;
         reader.camera_submitted(last_camera_time);
         last_qvr_exposure_start = qvr_time.exposure_start_qtimer_ns;
@@ -774,6 +780,8 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
         std::cout << "stage=imu_input_summary elapsed_ns=" << boottime_ns()-start
                   << " native_gyro_samples=" << reader.samples()
                   << " camera_rpc_success=" << camera_calls
+                  << " max_camera_interval_ns=" << max_camera_interval_ns
+                  << " camera_anchor_changes=" << camera_anchor_changes
                   << " camera_short_skipped=" << camera_short_skipped
                   << " camera_rate_skipped=" << camera_rate_skipped
                   << " last_camera_submit_ns=" << last_camera_time
