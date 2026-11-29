@@ -489,7 +489,7 @@ private:
 class VisualInput {
 public:
     explicit VisualInput(std::uint64_t exposure_ns)
-        : groups(exposure_ns, [this](const camera::FrameGroup &group) { controller_export.frame(group); }),
+        : groups(exposure_ns, controller_export.enabled()),
           exposure_ns(exposure_ns) {}
     ~VisualInput() { finish(); }
     void start()
@@ -497,6 +497,17 @@ public:
         callbacks.frame = [this](unsigned slot, camera::TimedFrame &&frame) { groups.push(slot, std::move(frame)); };
         callbacks.gate = [this](std::uint64_t time) { groups.gate_high(time); };
         callbacks.abort = &abort;
+        if (controller_export.enabled()) {
+            controller_worker = std::thread([this] {
+                while (auto group = groups.wait_controller()) {
+                    try {
+                        controller_export.frame(*group);
+                    } catch (const std::exception &e) {
+                        std::cerr << "stage=controller_frame_export_error detail=" << e.what() << std::endl;
+                    }
+                }
+            });
+        }
         worker = std::thread([this] {
             result.store(camera::capture_live(&callbacks));
             ended_at.store(boottime_ns());
@@ -507,8 +518,10 @@ public:
     {
         abort.store(true);
         if (worker.joinable()) worker.join();
+        groups.close_controller();
+        if (controller_worker.joinable()) controller_worker.join();
     }
-    // finish() joins capture before groups and the exporter are destroyed.
+    // finish() joins capture and controller delivery before groups and the exporter are destroyed.
     controller::FrameExporter controller_export;
     controller::FrameExporter hand_export{"A081_HAND_INPUT_SOCKET"};
     camera::FrameGroups groups;
@@ -518,7 +531,7 @@ public:
     std::atomic<std::uint64_t> ended_at{0};
 private:
     camera::CaptureCallbacks callbacks;
-    std::thread worker;
+    std::thread worker, controller_worker;
 };
 
 // AP publication is independent of the camera RPC caller. QVR's original
@@ -694,11 +707,12 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
         const auto last=reader.latest_time();
         // QDI advances HRP independently. Wait on the gyro only if the
         // queued camera group is ahead of its most recent source timestamp.
-        camera::FrameGroup group;
-        if(!visual->groups.take(last, group)) {
+        const auto available = visual->groups.take(last);
+        if(!available) {
             if(!reader.wait()) { ok=false;break; }
             continue;
         }
+        const auto &group = *available;
         if (group.submit_boottime_ns <= last_camera_time ||
             group.frames[0].image.sequence > INT32_MAX || group.frames[2].image.sequence > INT32_MAX ||
             std::any_of(group.frames.begin(), group.frames.end(), [](const auto &frame) {
@@ -933,7 +947,7 @@ inline int run(int session, const std::string &uri)
     ok=source_stopped && ok;
     input.close();
     if (visual) {
-        visual->finish(); // Joins capture callbacks; main hand-frame caller already ended.
+        visual->finish(); // Joins camera and controller workers before the Ring callbacks are cleared.
         visual->controller_export.set_native_history_query({});
         visual->hand_export.set_native_history_query({});
         ok = visual->result.load() == 0 && ok;

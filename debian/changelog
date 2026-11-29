@@ -1,3 +1,9 @@
+xr-head-tracking (0.1.30) unstable; urgency=medium
+
+  * Deliver controller frames outside the capture and head tracking threads.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 10:15:50 +0800
+
 xr-head-tracking (0.1.29) unstable; urgency=medium
 
   * Consume validated camera planes directly when assembling stereo frames.
