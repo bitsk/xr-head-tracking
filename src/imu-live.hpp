@@ -702,7 +702,7 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
         if (group.submit_boottime_ns <= last_camera_time ||
             group.frames[0].image.sequence > INT32_MAX || group.frames[2].image.sequence > INT32_MAX ||
             std::any_of(group.frames.begin(), group.frames.end(), [](const auto &frame) {
-                return frame.image.y8.size() != camera::image_bytes;
+                return !frame.image.y8;
             })) {
             report("camera_group", failure(EINVAL), "Invalid real stereo payload/order"); ok = false; break;
         }
@@ -726,10 +726,8 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
             if (short_phase) ++camera_short_skipped; else ++camera_rate_skipped;
             continue;
         }
-        if (!camera::side_by_side(group.frames[0].image.y8, group.frames[1].image.y8, tracking) ||
-            !camera::side_by_side(group.frames[2].image.y8, group.frames[3].image.y8, controllers)) {
-            report("camera_group", failure(EINVAL), "Invalid stereo payload"); ok = false; break;
-        }
+        camera::side_by_side(*group.frames[0].image.y8, *group.frames[1].image.y8, tracking);
+        camera::side_by_side(*group.frames[2].image.y8, *group.frames[3].image.y8, controllers);
         // The real QCFT SOF counter is the same19.2MHz QTimer
         // as native IMU. Apply625/12 and original exposure arithmetic
         // directly, avoiding a BOOTTIME/NTP conversion round trip.
@@ -748,7 +746,7 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
             const std::string output = std::getenv("A081_QVR_OUTPUT_DIR");
             for (unsigned slot = 0; slot < 4; ++slot)
                 camera::save_bytes(output + "/camera-slot" + std::to_string(slot) +
-                                   "-first-submitted.y8", group.frames[slot].image.y8);
+                                   "-first-submitted.y8", *group.frames[slot].image.y8);
         }
         if (xr_diagnostic_logs_enabled()) {
             std::lock_guard<std::mutex> log(camera::output_mutex);

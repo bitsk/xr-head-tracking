@@ -1,3 +1,9 @@
+xr-head-tracking (0.1.29) unstable; urgency=medium
+
+  * Consume validated camera planes directly when assembling stereo frames.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 10:08:13 +0800
+
 xr-head-tracking (0.1.28) unstable; urgency=medium
 
   * Build the live tracking capture path with the revised RAW10 unpacker.
