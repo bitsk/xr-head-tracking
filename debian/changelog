@@ -1,3 +1,9 @@
+xr-head-tracking (0.1.28) unstable; urgency=medium
+
+  * Build the live tracking capture path with the revised RAW10 unpacker.
+
+ -- bits <bigbits@hackx.cc>  Sun, 29 Nov 2026 08:42:48 +0800
+
 xr-head-tracking (0.1.26) unstable; urgency=medium
 
   * Use the shared camera producer with exposure deadline recovery.
