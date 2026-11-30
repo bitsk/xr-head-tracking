@@ -1,3 +1,9 @@
+xr-head-tracking (0.1.32) unstable; urgency=medium
+
+  * Let the real camera lifetime bound visual sessions instead of IMU counts.
+
+ -- bits <bigbits@hackx.cc>  Mon, 30 Nov 2026 16:14:14 +0800
+
 xr-head-tracking (0.1.31) unstable; urgency=medium
 
   * Build the camera exporter with per-phase controller demand.

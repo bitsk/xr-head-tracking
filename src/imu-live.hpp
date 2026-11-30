@@ -685,7 +685,10 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
     const char *continuous_value = std::getenv("A081_QVR_CONTINUOUS");
     const bool continuous = visual && continuous_value && std::string(continuous_value) == "1";
     const auto deadline = continuous ? UINT64_MAX : start + (visual ? 370000000000ULL : 5000000000ULL);
-    const std::uint64_t max_notifications = continuous ? UINT64_MAX : (visual ? 200000 : 5000);
+    // A visual session is bounded by the camera owner and this real-time
+    // deadline. An IMU sample count depends on its actual sampling rate and
+    // must not end a longer camera/controller session early.
+    const std::uint64_t max_notifications = visual ? UINT64_MAX : 5000;
     std::uint64_t camera_calls=0,last_camera_time=0,last_camera_rpc_ns=0;
     std::uint64_t max_camera_interval_ns=0, last_camera_anchor=0, camera_anchor_changes=0;
     std::uint64_t last_qvr_exposure_start=0,camera_short_skipped=0,camera_rate_skipped=0;
@@ -866,7 +869,7 @@ inline int run(int session, const std::string &uri)
     }
     report("config_variant", {}, "device=" + device + " cvp_mode=" + cvp_mode + " calibration=local");
     config.erase(std::remove(config.begin(), config.end(), '\n'), config.end());
-    std::cout << "stage=imu_live_scope max_input_seconds=" << (visual ? 370 : 5) << " max_notifications=" << (visual ? 200000 : 5000) <<
+    std::cout << "stage=imu_live_scope max_input_seconds=" << (visual ? 370 : 5) << " max_notifications=" << (visual ? UINT64_MAX : 5000) <<
                  " source=real_see_low_latency camera_input=" << (visual ? "real_qcft_four_camera" : "none")
               << " visual_6dof=not_validated DSP_start_sensor_frequency=" << requested_rate
               << " continuous_requested=" << (std::getenv("A081_QVR_CONTINUOUS") ? std::getenv("A081_QVR_CONTINUOUS") : "0")
