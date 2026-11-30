@@ -1,3 +1,9 @@
+xr-head-tracking (0.1.33) unstable; urgency=medium
+
+  * Build the shared camera owner against configurable exposure controls.
+
+ -- bits <bigbits@hackx.cc>  Mon, 30 Nov 2026 16:43:17 +0800
+
 xr-head-tracking (0.1.32) unstable; urgency=medium
 
   * Let the real camera lifetime bound visual sessions instead of IMU counts.
