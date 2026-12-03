@@ -34,6 +34,7 @@
 #include <misc/fastrpc.h>
 #include <poll.h>
 #include <spawn.h>
+#include <sched.h>
 #include <sstream>
 #include <string>
 #include <sys/file.h>
@@ -541,8 +542,8 @@ public:
     NativePoseReader(DirectImuInput &input,Ring &pose,TrackingServer &stream)
         : input_(input),pose_(pose),stream_(stream) {}
     ~NativePoseReader() { stop(); }
-    bool start(const std::array<int,3> &axes) {
-        worker_=std::thread([this,axes] { run(axes); });
+    bool start(const std::array<int,3> &axes, bool realtime) {
+        worker_=std::thread([this,axes,realtime] { run(axes, realtime); });
         if(input_.start()) return true;
         failed_=true;stop();return false;
     }
@@ -572,7 +573,17 @@ public:
                   << " consistency=OEM_published_slot_no_generation physical_validated=0" << std::endl;
     }
 private:
-    void run(const std::array<int,3> &axes) {
+    void run(const std::array<int,3> &axes, bool realtime) {
+        sched_param policy{};
+        policy.sched_priority = 45;
+        if (realtime && (mlockall(MCL_CURRENT | MCL_FUTURE) != 0 ||
+            sched_setscheduler(0, SCHED_FIFO | SCHED_RESET_ON_FORK, &policy) != 0)) {
+            report("native_pose_realtime", failure(errno));
+            failed_ = true;
+            wake_.notify_all();
+            return;
+        }
+        pthread_setname_np(pthread_self(), "XR head pose");
         std::deque<Sample> history[2];
         std::vector<Sample> batch;
         std::deque<pose_output::PoseSnapshot> pending;
@@ -693,7 +704,7 @@ inline bool feed(QvrModule &module, DirectImuInput &input, Ring &pose_ring,
     std::uint64_t max_camera_interval_ns=0, last_camera_anchor=0, camera_anchor_changes=0;
     std::uint64_t last_qvr_exposure_start=0,camera_short_skipped=0,camera_rate_skipped=0;
     NativePoseReader reader(input,pose_ring,stream);
-    if(!reader.start(axes)) { report("native_reader_start",failure(EIO));return false; }
+    if(!reader.start(axes, continuous)) { report("native_reader_start",failure(EIO));return false; }
     head::Bytes tracking, controllers;
     bool ok=true;
     while(!interrupted && boottime_ns()<deadline && reader.samples()<max_notifications) {
